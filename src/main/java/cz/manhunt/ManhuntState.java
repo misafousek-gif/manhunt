@@ -15,6 +15,7 @@ public class ManhuntState extends PersistentState {
     public boolean finished;
     public boolean won;
     public boolean announced;
+    public boolean dragonSeen;
     public ManhuntDifficulty difficulty = ManhuntDifficulty.MEDIUM;
     public int chosenArmor;
     public int chosenSword;
@@ -71,6 +72,7 @@ public class ManhuntState extends PersistentState {
         nbt.putBoolean("Finished", finished);
         nbt.putBoolean("Won", won);
         nbt.putBoolean("Announced", announced);
+        nbt.putBoolean("DragonSeen", dragonSeen);
         nbt.putInt("Difficulty", difficulty.ordinal());
         nbt.putInt("ChosenArmor", chosenArmor);
         nbt.putInt("ChosenSword", chosenSword);
@@ -89,6 +91,7 @@ public class ManhuntState extends PersistentState {
         s.finished = nbt.getBoolean("Finished");
         s.won = nbt.getBoolean("Won");
         s.announced = nbt.getBoolean("Announced");
+        s.dragonSeen = nbt.getBoolean("DragonSeen");
         s.difficulty = ManhuntDifficulty.byIndex(nbt.getInt("Difficulty"));
         s.chosenArmor = nbt.getInt("ChosenArmor");
         s.chosenSword = nbt.getInt("ChosenSword");

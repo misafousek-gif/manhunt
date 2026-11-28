@@ -173,7 +173,7 @@ public final class ManhuntGame {
             return;
         }
 
-        if (dragonDefeated(server)) {
+        if (dragonDefeated(server, st)) {
             victory(server, st);
             return;
         }
@@ -342,15 +342,22 @@ public final class ManhuntGame {
 
     // ------------------------------------------------------------------ výhra / prohra
 
-    private static boolean dragonDefeated(MinecraftServer server) {
+    private static boolean dragonDefeated(MinecraftServer server, ManhuntState st) {
         ServerWorld end = server.getWorld(World.END);
         if (end == null) return false;
         for (EnderDragonEntity dragon : end.getEntitiesByType(EntityType.ENDER_DRAGON, e -> true)) {
             if (dragon.isDead() || dragon.ticksSinceDeath > 0
                     || dragon.getPhaseManager().getCurrent().getType() == PhaseType.DYING) {
-                return true;
+                return st.dragonSeen; // výhra jen když jsme draka předtím viděli živého
+            }
+            if (!st.dragonSeen) {
+                st.dragonSeen = true;
+                st.markDirty();
             }
         }
+        // Pozor: dokud hráč nebyl v Endu, Minecraft hlásí "drak už byl zabit" = true.
+        // Proto tuhle zálohu bereme vážně jen když drak opravdu existoval.
+        if (!st.dragonSeen) return false;
         EnderDragonFight fight = end.getEnderDragonFight();
         return fight != null && fight.hasPreviouslyKilled();
     }
