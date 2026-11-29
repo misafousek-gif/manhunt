@@ -27,8 +27,10 @@ public class ManhuntScreen extends Screen {
     private int hunters = 1;
     private int armor = 1;      // výchozí: kožená zbroj
     private int sword = 0;      // výchozí: bez meče
-    private boolean upgrades = false;
-    private ButtonWidget huntersButton;
+    private int strategy = 0;   // výchozí: rozhodne se sám
+    private static final String[] STRATEGY = {"Rozhodne se sám", "Nejdřív vybavení", "Hned za tebou"};
+    private static final int[] HEAD_START = {0, 10, 15, 30, 45, 60};
+    private int headIdx = 3;    // výchozí: 30 s
 
     public ManhuntScreen(Screen parent) {
         super(Text.literal("Manhunt"));
@@ -40,7 +42,12 @@ public class ManhuntScreen extends Screen {
     }
 
     private Text huntersText() {
-        return Text.literal("Počet hunterů: ").append(Text.literal(String.valueOf(hunters)).formatted(Formatting.RED, Formatting.BOLD));
+        return Text.literal("Hunteři: ").append(Text.literal(String.valueOf(hunters)).formatted(Formatting.RED, Formatting.BOLD));
+    }
+
+    private Text headText() {
+        int s = HEAD_START[headIdx];
+        return Text.literal("Náskok: ").append(Text.literal(s == 0 ? "Bez" : s + " s").formatted(Formatting.GOLD, Formatting.BOLD));
     }
 
     private Text armorText() {
@@ -51,10 +58,8 @@ public class ManhuntScreen extends Screen {
         return Text.literal("Meč: ").append(Text.literal(SWORD[sword]).formatted(Formatting.AQUA));
     }
 
-    private Text upgradesText() {
-        return Text.literal("Vylepšování výbavy časem: ").append(upgrades
-                ? Text.literal("ZAP").formatted(Formatting.GREEN)
-                : Text.literal("VYP").formatted(Formatting.GRAY));
+    private Text strategyText() {
+        return Text.literal("Strategie: ").append(Text.literal(STRATEGY[strategy]).formatted(Formatting.LIGHT_PURPLE));
     }
 
     private int baseY() {
@@ -71,40 +76,37 @@ public class ManhuntScreen extends Screen {
             b.setMessage(difficultyText());
         }));
 
-        this.addDrawableChild(new ButtonWidget(cx - 100, y + 49, 20, 20, Text.literal("-"), b -> changeHunters(-1)));
-        huntersButton = this.addDrawableChild(new ButtonWidget(cx - 78, y + 49, 156, 20, huntersText(), b -> {
+        this.addDrawableChild(new ButtonWidget(cx - 100, y + 49, 98, 20, huntersText(), b -> {
             hunters = hunters % 6 + 1;
             b.setMessage(huntersText());
         }));
-        this.addDrawableChild(new ButtonWidget(cx + 80, y + 49, 20, 20, Text.literal("+"), b -> changeHunters(1)));
+        this.addDrawableChild(new ButtonWidget(cx + 2, y + 49, 98, 20, headText(), b -> {
+            headIdx = (headIdx + 1) % HEAD_START.length;
+            b.setMessage(headText());
+        }));
 
-        this.addDrawableChild(new ButtonWidget(cx - 100, y + 73, 98, 20, armorText(), b -> {
+        this.addDrawableChild(new ButtonWidget(cx - 100, y + 87, 98, 20, armorText(), b -> {
             armor = (armor + 1) % ARMOR.length;
             b.setMessage(armorText());
         }));
-        this.addDrawableChild(new ButtonWidget(cx + 2, y + 73, 98, 20, swordText(), b -> {
+        this.addDrawableChild(new ButtonWidget(cx + 2, y + 87, 98, 20, swordText(), b -> {
             sword = (sword + 1) % SWORD.length;
             b.setMessage(swordText());
         }));
-        this.addDrawableChild(new ButtonWidget(cx - 100, y + 97, 200, 20, upgradesText(), b -> {
-            upgrades = !upgrades;
-            b.setMessage(upgradesText());
+        this.addDrawableChild(new ButtonWidget(cx - 100, y + 111, 200, 20, strategyText(), b -> {
+            strategy = (strategy + 1) % STRATEGY.length;
+            b.setMessage(strategyText());
         }));
 
-        this.addDrawableChild(new ButtonWidget(cx - 100, y + 127, 200, 20,
+        this.addDrawableChild(new ButtonWidget(cx - 100, y + 141, 200, 20,
                 Text.literal("Spustit Manhunt").formatted(Formatting.GREEN, Formatting.BOLD), b -> start()));
-        this.addDrawableChild(new ButtonWidget(cx - 100, y + 151, 200, 20, Text.literal("Zpět"),
+        this.addDrawableChild(new ButtonWidget(cx - 100, y + 165, 200, 20, Text.literal("Zpět"),
                 b -> this.client.setScreen(parent)));
-    }
-
-    private void changeHunters(int delta) {
-        hunters = Math.max(1, Math.min(6, hunters + delta));
-        huntersButton.setMessage(huntersText());
     }
 
     private void start() {
         String name = "Manhunt " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd.MM HH-mm-ss"));
-        PendingManhunt.set(difficulty, hunters, armor, sword, upgrades, name);
+        PendingManhunt.set(difficulty, hunters, armor, sword, strategy, HEAD_START[headIdx], name);
         openCreateWorld(this.client, parent);
     }
 
@@ -141,7 +143,8 @@ public class ManhuntScreen extends Screen {
         int y = baseY();
         drawCenteredText(matrices, this.textRenderer, Text.literal("MANHUNT").formatted(Formatting.RED, Formatting.BOLD), cx, y - 30, 0xFFFFFF);
         drawCenteredText(matrices, this.textRenderer, Text.literal("Zabij Ender Draka dřív, než tě hunteři dostanou!"), cx, y - 18, 0xAAAAAA);
-        drawCenteredText(matrices, this.textRenderer, Text.literal(difficulty.line1 + " " + difficulty.line2), cx, y + 26, 0xDDDDDD);
+        drawCenteredText(matrices, this.textRenderer, Text.literal(difficulty.description), cx, y + 26, 0xDDDDDD);
+        drawCenteredText(matrices, this.textRenderer, Text.literal("Startovní výbava hunterů (pak si craftí sami):"), cx, y + 76, 0xAAAAAA);
         super.render(matrices, mouseX, mouseY, delta);
     }
 
