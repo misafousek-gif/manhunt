@@ -318,7 +318,7 @@ public class HunterEntity extends HostileEntity {
             case GATHER_BLOCK -> tickGatherBlock();
             case GATHER_ENTITY -> tickGatherEntity();
             case LOOT -> tickLoot();
-            case PORTAL -> tickPortal();
+            case PORTAL -> tickPortalTask();
             case GIVE -> tickGive();
             default -> run(false);
         }
@@ -865,7 +865,7 @@ public class HunterEntity extends HostileEntity {
         else goTo(c);
     }
 
-    private void tickPortal() {
+    private void tickPortalTask() {
         if (portalGoal == null) {
             setTask(Task.IDLE);
             return;
