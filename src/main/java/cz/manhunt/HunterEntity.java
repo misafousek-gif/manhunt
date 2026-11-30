@@ -16,6 +16,7 @@ import net.minecraft.entity.ai.goal.LongDoorInteractGoal;
 import net.minecraft.entity.ai.goal.LookAroundGoal;
 import net.minecraft.entity.ai.goal.MeleeAttackGoal;
 import net.minecraft.entity.ai.goal.SwimGoal;
+import net.minecraft.entity.ai.control.MoveControl;
 import net.minecraft.entity.ai.pathing.MobNavigation;
 import net.minecraft.entity.ai.pathing.Path;
 import net.minecraft.entity.attribute.DefaultAttributeContainer;
@@ -77,7 +78,7 @@ import java.util.Set;
  * a následuje tě přes portály.
  */
 public class HunterEntity extends HostileEntity {
-    private enum Task { IDLE, HUNT, GATHER_BLOCK, GATHER_ENTITY, LOOT, PORTAL, GIVE }
+    private enum Task { IDLE, HUNT, GATHER_BLOCK, GATHER_ENTITY, LOOT, PORTAL, GIVE, FLEE }
 
     /** Rychlost jako hráč: chůze a sprint (stejné na všech obtížnostech). */
     private static final double WALK_SPEED = 0.313;
@@ -123,6 +124,16 @@ public class HunterEntity extends HostileEntity {
     private int eatTicks;
     private ItemStack eatingStack = ItemStack.EMPTY;
     private int shieldTicks;
+
+    // "přemýšlení" v boji
+    private int strafeTicks;
+    private float strafeDir = 1f;
+    private int backoffTicks;
+    private int fleeTicks;
+
+    // plavání pod vodou jako hráč
+    private boolean diving;
+    private boolean surfacing;
 
     // MLG
     private boolean clutchTried;
@@ -171,7 +182,18 @@ public class HunterEntity extends HostileEntity {
 
     @Override
     protected void initGoals() {
-        this.goalSelector.add(0, new SwimGoal(this));
+        // plavání: drží se na hladině jen když se potřebuje nadechnout (nebo je v lávě), jinak plave pod vodou
+        this.goalSelector.add(0, new SwimGoal(this) {
+            @Override
+            public boolean canStart() {
+                return super.canStart() && (HunterEntity.this.isInLava() || !HunterEntity.this.diving);
+            }
+
+            @Override
+            public boolean shouldContinue() {
+                return canStart();
+            }
+        });
         this.goalSelector.add(2, new MeleeAttackGoal(this, 1.0, true));
         this.goalSelector.add(3, new LongDoorInteractGoal(this, true));
         this.goalSelector.add(8, new LookAroundGoal(this));
@@ -303,8 +325,14 @@ public class HunterEntity extends HostileEntity {
         ServerPlayerEntity runner = ManhuntGame.getRunner(sw.getServer());
         if (circling) { tickCircle(runner); return; }
 
-        if (eatTicks > 0) { tickEating(); return; }
+        if (eatTicks > 0) { tickEating(runner); return; }
         if (craftTicks > 0) { tickCrafting(); return; }
+
+        // v boji přemýšlí každých 5 ticků: mám málo HP? -> utéct
+        if (task == Task.HUNT && this.age % 5 == 0 && shouldFlee(runner)) {
+            setTask(Task.FLEE);
+            fleeTicks = 0;
+        }
 
         if (this.age % 20 == 0 || replanNow) {
             replanNow = false;
@@ -320,8 +348,154 @@ public class HunterEntity extends HostileEntity {
             case LOOT -> tickLoot();
             case PORTAL -> tickPortalTask();
             case GIVE -> tickGive();
+            case FLEE -> tickFlee(runner);
             default -> run(false);
         }
+        sprintJump(runner);
+        tickSwim();
+    }
+
+    /**
+     * Plavání jako hráč: ve hluboké vodě se ponoří kousek pod hladinu a plave (rychleji, když jde po hráči).
+     * Když mu dochází dech, vyplave, nadechne se a zase se ponoří.
+     */
+    private void tickSwim() {
+        boolean inWater = this.isTouchingWater() && !this.isInLava();
+        BlockPos feet = this.getBlockPos();
+        boolean deep = inWater && this.world.getFluidState(feet).isIn(FluidTags.WATER)
+                && this.world.getFluidState(feet.down()).isIn(FluidTags.WATER);
+        if (!deep || circling) {
+            diving = false;
+            surfacing = false;
+            if (this.getPose() == EntityPose.SWIMMING) this.setPose(EntityPose.STANDING);
+            this.setSwimming(false);
+            return;
+        }
+
+        // dech: pod 4 bublinami vyplave, nahoře počká, až má plný dech
+        if (this.getAir() < 80) surfacing = true;
+        if (surfacing && !this.isSubmergedInWater() && this.getAir() >= this.getMaxAir() - 10) surfacing = false;
+
+        MoveControl mc = this.getMoveControl();
+        boolean moving = mc.isMoving() || !this.getNavigation().isIdle() || task == Task.HUNT || task == Task.FLEE;
+        diving = moving && !surfacing;
+
+        if (surfacing) {
+            if (this.getPose() == EntityPose.SWIMMING) this.setPose(EntityPose.STANDING);
+            this.setSwimming(false);
+            if (this.isSubmergedInWater()) this.addVelocity(0, 0.06, 0); // rychle nahoru pro vzduch
+            return;
+        }
+        if (!diving) {
+            if (this.getPose() == EntityPose.SWIMMING) this.setPose(EntityPose.STANDING);
+            this.setSwimming(false);
+            return;
+        }
+
+        // kam plave
+        Vec3d goal;
+        LivingEntity t = this.getTarget();
+        if (t != null && t.world == this.world) goal = t.getPos();
+        else goal = new Vec3d(mc.getTargetX(), mc.getTargetY(), mc.getTargetZ());
+        Vec3d dir = goal.subtract(this.getPos());
+        Vec3d flat = new Vec3d(dir.x, 0, dir.z);
+        if (flat.lengthSquared() < 0.25) return;
+
+        this.setPose(EntityPose.SWIMMING);
+        this.setSwimming(true);
+
+        // hloubka: drží se zhruba 1 blok pod hladinou, ledaže je cíl níž
+        BlockPos eye = new BlockPos(this.getX(), this.getEyeY(), this.getZ());
+        boolean waterAboveHead = this.world.getFluidState(eye.up()).isIn(FluidTags.WATER);
+        double vy;
+        if (goal.y < this.getY() - 1.5) vy = -0.04;
+        else if (goal.y > this.getY() + 1.5) vy = 0.05;
+        else if (!this.isSubmergedInWater()) vy = -0.05;   // ponořit se
+        else if (waterAboveHead && this.world.getFluidState(eye.up(2)).isIn(FluidTags.WATER)) vy = 0.03; // moc hluboko
+        else vy = 0.012;                                    // držet hloubku
+
+        // rychlost jako hráč: plavání pod vodou, sprint-plavání když jde po hráči nebo utíká
+        boolean sprint = task == Task.HUNT || task == Task.FLEE || task == Task.PORTAL;
+        run(sprint);
+        double max = sprint ? 0.2 : 0.11;
+        Vec3d v = this.getVelocity();
+        Vec3d push = flat.normalize().multiply(0.035);
+        double nx = v.x + push.x, nz = v.z + push.z;
+        double hs = Math.sqrt(nx * nx + nz * nz);
+        if (hs > max) { nx = nx / hs * max; nz = nz / hs * max; }
+        this.setVelocity(nx, v.y * 0.85 + vy, nz);
+        this.setYaw((float) (Math.atan2(flat.z, flat.x) * 180.0 / Math.PI) - 90f);
+        this.bodyYaw = this.getYaw();
+    }
+
+    /** Při sprintu skáče jako hráč (sprint-jump je rychlejší). */
+    private void sprintJump(ServerPlayerEntity runner) {
+        if (!this.isSprinting() || !this.isOnGround() || this.isTouchingWater() || this.isInLava()) return;
+        if (task != Task.HUNT && task != Task.FLEE && task != Task.PORTAL) return;
+        if (task == Task.HUNT && runner != null && this.squaredDistanceTo(runner) < 36) return; // zblízka neskáče (kromě kritů)
+        Vec3d v = this.getVelocity();
+        if (v.x * v.x + v.z * v.z < 0.005) return; // stojí nebo se zasekl
+        BlockPos head = this.getBlockPos().up(2);
+        if (!this.world.getBlockState(head).getCollisionShape(this.world, head).isEmpty()) return; // nízký strop
+        if (difficulty == ManhuntDifficulty.EASY && this.random.nextInt(3) != 0) return; // na Easy skáče míň
+        this.getJumpControl().setActive();
+    }
+
+    /** Má utéct? Málo HP, hráč je blízko a hráč sám není skoro mrtvý. */
+    private boolean shouldFlee(ServerPlayerEntity runner) {
+        if (runner == null || runner.world != this.world) return false;
+        float hp = this.getHealth() + this.getAbsorptionAmount();
+        float limit = switch (difficulty) {
+            case EASY -> 4f;
+            case MEDIUM -> 6f;
+            case HARD -> 7f;
+            case EXTREME -> 8f;
+        };
+        if (hp > limit) return false;
+        float runnerHp = runner.getHealth() + runner.getAbsorptionAmount();
+        // hráč je na tom hůř -> risknout to a dorazit ho
+        if (runnerHp <= 4f || runnerHp < hp - 2f) return false;
+        return this.squaredDistanceTo(runner) < 24 * 24;
+    }
+
+    /** Útěk: sprintuje a skáče pryč, když je v bezpečí, sní se. Pak se vrátí do boje. */
+    private void tickFlee(ServerPlayerEntity runner) {
+        fleeTicks++;
+        this.setTarget(null);
+        if (runner == null || runner.world != this.world) {
+            setTask(Task.IDLE);
+            replanNow = true;
+            return;
+        }
+        double d = this.distanceTo(runner);
+        float hp = this.getHealth() + this.getAbsorptionAmount();
+        // uzdravil se, nebo ho hráč dohnal a nemá kam -> zpátky do boje
+        if (hp >= 14 || (d < 2.5 && fleeTicks > 40) || fleeTicks > 600) {
+            setTask(Task.HUNT);
+            return;
+        }
+        // dost daleko -> najíst se (jí i za chůze)
+        if (d > 9 && this.getHealth() < this.getMaxHealth() - 4 && startEating()) return;
+        Vec3d away = this.getPos().subtract(runner.getPos());
+        away = new Vec3d(away.x, 0, away.z);
+        if (away.lengthSquared() < 0.01) away = new Vec3d(this.random.nextDouble() - 0.5, 0, this.random.nextDouble() - 0.5);
+        Vec3d goal = this.getPos().add(away.normalize().multiply(10));
+        if (this.age % 10 == 0 || this.getNavigation().isIdle()) {
+            BlockPos top = this.world.getTopPosition(net.minecraft.world.Heightmap.Type.MOTION_BLOCKING_NO_LEAVES, new BlockPos(goal));
+            if (!this.getNavigation().startMovingTo(goal.x, top.getY(), goal.z, 1.0)) {
+                // přímo to nejde -> zkusí to bokem
+                Vec3d side = new Vec3d(-away.z, 0, away.x).normalize().multiply(this.random.nextBoolean() ? 8 : -8);
+                Vec3d g2 = this.getPos().add(side);
+                this.getNavigation().startMovingTo(g2.x, this.getY(), g2.z, 1.0);
+            }
+        }
+        run(d < 16 && !this.isTouchingWater());
+        // štít při útěku, když je hráč těsně za ním
+        if (d < 3.5 && shieldTicks == 0 && this.getOffHandStack().isOf(Items.SHIELD) && this.random.nextInt(4) == 0) {
+            this.setCurrentHand(Hand.OFF_HAND);
+            shieldTicks = 10;
+        }
+        handleObstacles(goal, true);
     }
 
     private void setTask(Task t) {
@@ -359,8 +533,12 @@ public class HunterEntity extends HostileEntity {
             tryPlaceBed(sw);
         }
 
-        // 3) hráč je blízko -> boj
-        if (sameDim && dist <= difficulty.engageRange) {
+        // 3) hráč je blízko -> boj (ale přemýšlí: proti mnohem lépe vybavenému hráči nejde, pokud není rush)
+        boolean outgeared = sameDim && runner.getArmor() >= this.getArmor() + 10 && !rush && dist > 8
+                && this.getAttacker() != runner; // když ho hráč napadne, brání se
+
+        if (task == Task.FLEE) return;
+        if (sameDim && dist <= difficulty.engageRange && !outgeared) {
             setTask(Task.HUNT);
             return;
         }
@@ -455,6 +633,21 @@ public class HunterEntity extends HostileEntity {
             this.getJumpControl().setActive();
         }
 
+        // přemýšlí v boji: úkroky do strany a po zásahu krok zpátky (jako hráč, co dělá W-tap)
+        if (difficulty != ManhuntDifficulty.EASY && horiz < 3.5 && Math.abs(dy) < 1.5 && !this.isTouchingWater()) {
+            if (backoffTicks > 0) {
+                backoffTicks--;
+                this.getMoveControl().strafeTo(-0.6f, strafeDir * 0.3f);
+            } else {
+                if (strafeTicks <= 0) {
+                    strafeTicks = 10 + this.random.nextInt(25);
+                    if (this.random.nextInt(3) != 0) strafeDir = -strafeDir;
+                }
+                strafeTicks--;
+                if (horiz < 2.6) this.getMoveControl().strafeTo(0.4f, strafeDir * 0.55f);
+            }
+        }
+
         // štít, když se hráč napřáhne
         if (shieldTicks == 0 && horiz < 4 && runner.handSwinging && this.getOffHandStack().isOf(Items.SHIELD)) {
             float chance = switch (difficulty) {
@@ -478,6 +671,7 @@ public class HunterEntity extends HostileEntity {
         if (crit && inst != null) inst.setBaseValue(old + this.getAttributeValue(EntityAttributes.GENERIC_ATTACK_DAMAGE) * 0.5);
         boolean hit = super.tryAttack(target);
         if (inst != null) inst.setBaseValue(old);
+        if (hit && difficulty != ManhuntDifficulty.EASY && this.random.nextInt(3) != 0) backoffTicks = 3 + this.random.nextInt(4);
         if (hit && crit && this.world instanceof ServerWorld sw) {
             sw.spawnParticles(ParticleTypes.CRIT, target.getX(), target.getBodyY(0.5), target.getZ(), 10, 0.3, 0.3, 0.3, 0.1);
         }
@@ -1358,9 +1552,20 @@ public class HunterEntity extends HostileEntity {
         return true;
     }
 
-    private void tickEating() {
+    private void tickEating(ServerPlayerEntity runner) {
         eatTicks--;
-        this.getNavigation().stop();
+        run(false);
+        if (task == Task.FLEE && runner != null && runner.world == this.world) {
+            // při jídle jde pomalu dál od hráče, jako hráč
+            Vec3d away = this.getPos().subtract(runner.getPos());
+            away = new Vec3d(away.x, 0, away.z);
+            if (away.lengthSquared() > 0.01) {
+                Vec3d g = this.getPos().add(away.normalize().multiply(3));
+                this.getMoveControl().moveTo(g.x, this.getY(), g.z, 0.35);
+            }
+        } else {
+            this.getNavigation().stop();
+        }
         if (eatTicks % 4 == 0) {
             this.playSound(SoundEvents.ENTITY_GENERIC_EAT, 0.5f, 0.9f + this.random.nextFloat() * 0.2f);
         }
